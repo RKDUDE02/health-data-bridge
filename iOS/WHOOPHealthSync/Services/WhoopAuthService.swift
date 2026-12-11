@@ -54,7 +54,7 @@ struct WhoopAuthConfiguration: Equatable {
     var clientIDMode: WhoopCognitoClientIDMode
 
     init(
-        cognitoURL: URL = URL(string: "https://api.prod.whoop.com/auth-service/v3/whoop/")!,
+        cognitoURL: URL = URL(string: "https://api.prod.whoop.com/auth-service/v3/whoop")!,
         clientIDMode: WhoopCognitoClientIDMode = Self.defaultClientIDMode()
     ) {
         self.cognitoURL = cognitoURL
@@ -120,7 +120,7 @@ final class WhoopAuthService {
     }
 
     func signIn(email: String, password: String) async throws -> CognitoAuthStep {
-        AppLog.auth.info("Starting WHOOP Cognito sign-in for \(SensitiveTextSanitizer.redact(email), privacy: .public)")
+        AppLog.auth.info("Starting WHOOP Cognito sign-in.")
         let response = try await callCognito(
             target: "InitiateAuth",
             body: CognitoInitiateAuthRequest(
@@ -249,7 +249,9 @@ final class WhoopAuthService {
 
         AppLog.auth.info("Cognito \(target, privacy: .public) status=\(http.statusCode) elapsed=\(elapsed, privacy: .public)")
         guard (200..<300).contains(http.statusCode) else {
-            throw WhoopAuthError.cognitoRejected(status: http.statusCode, message: Self.sanitizedMessage(from: data))
+            let reason = Self.rejectionReason(from: data, response: http)
+            AppLog.auth.info("Cognito \(target, privacy: .public) rejection=\(reason, privacy: .public)")
+            throw WhoopAuthError.cognitoRejected(status: http.statusCode, message: reason)
         }
         return try JSONDecoder().decode(CognitoResponse.self, from: data)
     }
@@ -265,14 +267,29 @@ final class WhoopAuthService {
         )
     }
 
-    private static func sanitizedMessage(from data: Data) -> String {
-        guard !data.isEmpty else { return "empty response" }
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            let type = object["__type"] as? String ?? "error"
-            let message = object["message"] as? String ?? object["error"] as? String ?? "no message"
-            return SensitiveTextSanitizer.redact("\(type): \(message)")
+    private static func rejectionReason(from data: Data, response: HTTPURLResponse) -> String {
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let errorTypes = [body?["__type"] as? String, response.value(forHTTPHeaderField: "x-amzn-errortype")]
+        // Match known service error identifiers without displaying free-form server text.
+        for rawType in errorTypes.compactMap({ $0 }) {
+            guard let type = rawType.split(separator: ":", maxSplits: 1).first?
+                .split(separator: "#").last else { continue }
+            switch type {
+            case "NotAuthorizedException", "UserNotFoundException":
+                return "Cognito rejected the sign-in or session (\(type))."
+            case "InvalidParameterException", "ResourceNotFoundException":
+                return "Cognito rejected the request configuration (\(type))."
+            case "UserNotConfirmedException", "PasswordResetRequiredException":
+                return "The WHOOP account needs attention (\(type))."
+            case "CodeMismatchException", "ExpiredCodeException":
+                return "Cognito rejected the verification code (\(type))."
+            case "TooManyRequestsException", "TooManyFailedAttemptsException":
+                return "Cognito limited authentication attempts (\(type))."
+            default:
+                continue
+            }
         }
-        return "non-JSON error body"
+        return "WHOOP did not provide a recognized Cognito error."
     }
 }
 

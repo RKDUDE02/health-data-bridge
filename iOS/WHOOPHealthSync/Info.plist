@@ -33,5 +33,7 @@
 	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<key>WHOOPCognitoClientID</key>
+	<string>5311fm7hqak9lrnpht6kp2p5uh</string>
 </dict>
 </plist>
